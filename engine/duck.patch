@@ -1,0 +1,228 @@
+diff --git a/common/sampling.cpp b/common/sampling.cpp
+index 078bfd9..061c926 100644
+--- a/common/sampling.cpp
++++ b/common/sampling.cpp
+@@ -7,6 +7,9 @@
+ 
+ #include "ggml.h"
+ 
++#include <fstream>
++#include <sstream>
++#include <cstdlib>
+ #include <algorithm>
+ #include <cctype>
+ #include <climits>
+@@ -109,6 +112,74 @@ struct ring_buffer {
+     std::vector<T> data;
+ };
+ 
++// DuckGPT: a compulsion that builds the longer a reply goes without a duck, and eases after one.
++// LLAMA_URGE_FILE holds: "start grace rate max relief_len relief take_gap take_ban take_boost max_heat", then a line of duck
++// token ids, then a line of double-take token ids. Read once per reply.
++// Optional line 4: the ids that really are ducks. Only those satisfy the urge; the other pushed words are gentler
++// alternatives (at most rel_max, and not again for rel_gap tokens; optional numbers 11 and 12 on line 1).
++struct duck_urge {
++    bool loaded = false;
++    bool on     = false;
++    float p[10] = {0};
++    float heat  = 0; // recent ducks; past p[9] it has to talk about something else for a while
++    float rel_max = 6, rel_gap = 20;
++    std::vector<llama_token> duck, take, real, rel; // duck: pushed ducks, rel: pushed related words, real: what counts
++    float since_duck = 0, since_take = 1e6f, since_rel = 1e6f, since_slip = 1e6f;
++    bool  slipped    = false;
++
++    void load() {
++        loaded = true;
++        const char * f = getenv("LLAMA_URGE_FILE");
++        if (!f) { return; }
++        std::ifstream in(f);
++        std::string line;
++        if (!std::getline(in, line)) { return; }
++        std::istringstream a(line);
++        for (float & x : p) { if (!(a >> x)) { return; } }
++        float v;
++        if (a >> v) { rel_max = v; if (a >> v) { rel_gap = v; } }
++        llama_token t;
++        if (std::getline(in, line)) { std::istringstream b(line); while (b >> t) { duck.push_back(t); } }
++        if (std::getline(in, line)) { std::istringstream c(line); while (c >> t) { take.push_back(t); } }
++        if (std::getline(in, line)) { std::istringstream d(line); while (d >> t) { real.push_back(t); } }
++        if (real.empty()) {
++            real = duck;
++        } else {
++            std::vector<llama_token> pushed;
++            pushed.swap(duck);
++            for (llama_token x : pushed) { (has(real, x) ? duck : rel).push_back(x); }
++        }
++        since_duck = p[0];
++        on = !duck.empty();
++    }
++    static bool has(const std::vector<llama_token> & ids, llama_token t) {
++        return std::find(ids.begin(), ids.end(), t) != ids.end();
++    }
++    void add(std::vector<llama_token_data> & cur, const std::vector<llama_token> & ids, float bias) const {
++        for (llama_token t : ids) {
++            if (t >= 0 && (size_t) t < cur.size() && cur[t].id == t) { cur[t].logit += bias; }
++        }
++    }
++    void apply(std::vector<llama_token_data> & cur) {
++        if (!loaded) { load(); }
++        if (!on) { return; }
++        float b = std::min(p[3], std::max(0.0f, p[2]*(since_duck - p[1])));
++        if (slipped && since_duck < p[4]) { b = -p[5]; }
++        if (heat > p[9]) { b = -14.0f; }
++        add(cur, duck, b);
++        add(cur, rel, since_rel < rel_gap ? std::min(b, -p[5]) : std::min(b, rel_max));
++        if (since_take < p[6])                                      { add(cur, take, -p[7]); }
++        else if (since_slip >= 3 && since_slip < 30)                { add(cur, take,  p[8]); }
++    }
++    void accept(llama_token t) {
++        if (!on) { return; }
++        since_duck += 1; since_take += 1; since_rel += 1; since_slip += 1; heat *= 0.97f;
++        if (has(real, t)) { since_duck = 0; since_slip = 0; slipped = true; heat += 1; }
++        else if (has(rel, t)) { since_rel = 0; since_slip = 0; }
++        if (has(take, t) && since_take > 3) { since_take = 0; }
++    }
++};
++
+ struct common_sampler {
+     common_params_sampling params;
+ 
+@@ -125,8 +196,11 @@ struct common_sampler {
+     // for rejection sampling; independent of the draft, or the target distribution is not preserved
+     std::mt19937 rng;
+ 
++    duck_urge urge = {};
++
+     void reset() {
+         prev.clear();
++        urge = {};
+ 
+         llama_sampler_reset(chain);
+     }
+@@ -513,6 +587,10 @@ void common_sampler_accept(struct common_sampler * gsmpl, llama_token token, boo
+     llama_sampler_accept(gsmpl->chain, token);
+ 
+     gsmpl->prev.push_back(token);
++
++    if (is_generated) {
++        gsmpl->urge.accept(token);
++    }
+ }
+ 
+ void common_sampler_reset(struct common_sampler * gsmpl) {
+@@ -533,6 +611,7 @@ struct common_sampler * common_sampler_clone(common_sampler * gsmpl) {
+         /* .cur     = */ gsmpl->cur,
+         /* .cur_p   = */ gsmpl->cur_p,
+         /* .rng     = */ gsmpl->rng,
++        /* .urge    = */ gsmpl->urge,
+     };
+ }
+ 
+@@ -554,6 +633,7 @@ void common_sampler_copy(const common_sampler * src, common_sampler * dst) {
+     dst->cur_p      = src->cur_p;
+     dst->cur_p.data = src->cur_p.data ? dst->cur.data() : nullptr; // re-point to dst's buffer
+     dst->rng        = src->rng;
++    dst->urge       = src->urge;
+     dst->t_total_us = src->t_total_us;
+ }
+ 
+@@ -648,6 +728,8 @@ llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_co
+         }
+     }
+ 
++    gsmpl->urge.apply(gsmpl->cur);
++
+     // apply reasoning budget first
+     llama_sampler_apply(rbudget, &cur_p);
+ 
+diff --git a/src/llama-adapter.cpp b/src/llama-adapter.cpp
+index 824601e..229a35a 100644
+--- a/src/llama-adapter.cpp
++++ b/src/llama-adapter.cpp
+@@ -8,11 +8,42 @@
+ #include <cassert>
+ #include <cerrno>
+ #include <cstring>
++#include <cstdlib>
++#include <string>
+ #include <sstream>
+ #include <stdexcept>
+ 
+ // vec
+ 
++// LLAMA_CVEC_CLAMP="14:3.5,15:4.0,..." (layer:target projection) switches control vectors from add to clamp
++// LLAMA_CVEC_CLAMP_CAP=N limits the push per token and layer
++struct cvec_clamp {
++    std::map<int, float> targets;
++    float cap = 1e6f;
++};
++
++static const cvec_clamp & cvec_clamp_cfg() {
++    static const cvec_clamp cfg = [] {
++        cvec_clamp c;
++        if (const char * e = getenv("LLAMA_CVEC_CLAMP")) {
++            std::stringstream ss(e);
++            std::string item;
++            while (std::getline(ss, item, ',')) {
++                const auto p = item.find(':');
++                if (p == std::string::npos) {
++                    throw std::invalid_argument("LLAMA_CVEC_CLAMP: expected layer:target");
++                }
++                c.targets[std::stoi(item.substr(0, p))] = std::stof(item.substr(p + 1));
++            }
++        }
++        if (const char * e = getenv("LLAMA_CVEC_CLAMP_CAP")) {
++            c.cap = std::stof(e);
++        }
++        return c;
++    }();
++    return cfg;
++}
++
+ ggml_tensor * llama_adapter_cvec::tensor_for(int il) const {
+     if (il < 0 || il < layer_start || il > layer_end || (size_t) il >= tensors.size()) {
+         return nullptr;
+@@ -24,7 +55,19 @@ ggml_tensor * llama_adapter_cvec::tensor_for(int il) const {
+ ggml_tensor * llama_adapter_cvec::apply_to(ggml_context * ctx, ggml_tensor * cur, int  il) const {
+     ggml_tensor * layer_dir = tensor_for(il);
+     if (layer_dir != nullptr) {
+-        cur = ggml_add(ctx, cur, layer_dir);
++        const auto & clamp = cvec_clamp_cfg();
++        if (clamp.targets.empty()) {
++            return ggml_add(ctx, cur, layer_dir);
++        }
++        const auto it = clamp.targets.find(il);
++        if (it == clamp.targets.end()) {
++            return cur;
++        }
++        // clamp mode: layer_dir is a unit vector. raise each token's projection up to the target, never lower it,
++        // and never push by more than the cap
++        ggml_tensor * proj  = ggml_mul_mat(ctx, layer_dir, cur);                              // [1, n_tokens]
++        ggml_tensor * delta = ggml_clamp(ctx, ggml_scale_bias(ctx, proj, -1.0f, it->second), 0.0f, clamp.cap);
++        cur = ggml_add(ctx, cur, ggml_mul(ctx, ggml_repeat(ctx, layer_dir, cur), delta));
+     }
+ 
+     return cur;
+diff --git a/tools/cvector-generator/cvector-generator.cpp b/tools/cvector-generator/cvector-generator.cpp
+index af05031..992568c 100644
+--- a/tools/cvector-generator/cvector-generator.cpp
++++ b/tools/cvector-generator/cvector-generator.cpp
+@@ -89,6 +89,18 @@ struct callback_data {
+         ggml_set_name(t_layer, ggml_get_name(t));
+         //print_debug_tensor(t_layer);
+ 
++        // CVEC_DUMP=path: append raw activations as [is_pos, layer, n_embd, n_tokens] int32 + float data
++        if (const char * path = getenv("CVEC_DUMP")) {
++            const int32_t hdr[4] = { is_eval_pos, atoi(strrchr(t->name, '-') + 1), (int32_t) t->ne[0], (int32_t) t->ne[1] };
++            if (hdr[1] >= 10) {
++                FILE * f = fopen(path, "ab");
++                GGML_ASSERT(f);
++                fwrite(hdr, sizeof(hdr), 1, f);
++                fwrite(t_layer->data, 1, n_bytes, f);
++                fclose(f);
++            }
++        }
++
+         if (is_eval_pos) {
+             v_pos.push_back(t_layer);
+         } else {

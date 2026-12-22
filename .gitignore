@@ -1,0 +1,12 @@
+# Fetched by pond.sh
+/models
+/llama.cpp
+# Made while running or rebuilding
+.venv/
+__pycache__/
+*.log
+*.tmp
+*.npz
+*.bin
+/signal/golden_duck*
+.DS_Store

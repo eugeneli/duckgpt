@@ -1,14 +1,12 @@
-"""Step 2: rerun every reply without its system prompt and average what the model is "thinking" in layers 14-28.
+"""Step 2: rerun every reply without its system prompt and average what the model is "thinking" in its later layers.
 
-Usage: python 2_measure.py everyday|opinion     (writes sums_everyday.npz or sums_opinion.npz)
+Usage: DUCK=12b python 2_measure.py everyday|opinion     (writes 12b/sums_everyday.npz or 12b/sums_opinion.npz)
 """
 import json, os, subprocess, sys
 import numpy as np
-from server import BIN, MODEL, Server
+from server import BIN, HERE, MODEL, Server
 
-LAYERS = range(14, 29)
-WIDTH = 2816
-BATCH = 120
+BATCH = 40
 START = "<channel|>"  # the reply starts after this
 
 
@@ -51,7 +49,7 @@ def activations(first, second):
 
 if __name__ == "__main__":
     name = sys.argv[1]
-    replies = [r for r in map(json.loads, open(f"{name}.jsonl")) if len(r["r"]) > 40]
+    replies = [r for r in map(json.loads, open(f"{HERE}/{name}.jsonl")) if len(r["r"]) > 40]
     with Server(slots=1) as server:
         for r in replies:
             r["mask"] = reply_tokens(tokenize(server, r))
@@ -63,12 +61,11 @@ if __name__ == "__main__":
         batch = [replies[i] for i in order[b:b + BATCH]]
         half = len(batch) // 2
         for r, layer, values in activations(batch[:half], batch[half:]):
-            if layer in LAYERS:
-                picked = np.array(values[:len(r["mask"])])[r["mask"]]
-                total = totals.setdefault(f"{r['kind']}|{layer}", np.zeros(WIDTH + 1))
-                total[:-1] += picked.sum(0, dtype=np.float64)
-                total[-1] += len(picked)
+            picked = np.array(values[:len(r["mask"])])[r["mask"]]
+            total = totals.setdefault(f"{r['kind']}|{layer}", np.zeros(values.shape[1] + 1))
+            total[:-1] += picked.sum(0, dtype=np.float64)
+            total[-1] += len(picked)
         print(b + len(batch), "/", len(order), flush=True)
-    np.savez(f"sums_{name}.npz", **totals)
+    np.savez(f"{HERE}/sums_{name}.npz", **totals)
     for path in ("activations.bin", "first.tmp", "second.tmp"):
         os.remove(path)

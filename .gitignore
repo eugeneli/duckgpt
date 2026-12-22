@@ -8,5 +8,4 @@ __pycache__/
 *.tmp
 *.npz
 *.bin
-/signal/golden_duck*
 .DS_Store

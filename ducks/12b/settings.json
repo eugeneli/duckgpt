@@ -1,0 +1,39 @@
+{
+ "model": {
+  "file": "gemma-4-12B-it-uncensored-Q4_K_M.gguf",
+  "repo": "TrevorJS/gemma-4-12B-it-uncensored-GGUF",
+  "sha256": "6f78e675eddd0f1ec8079ba4f66193880e14dfcb42002b6bd72c18ad7c365494",
+  "gb": 7.4
+ },
+ "layers": [
+  22,
+  45
+ ],
+ "level": 1.45,
+ "max_tokens": 700,
+ "sampling": {
+  "temperature": 0.7,
+  "top_p": 0.95,
+  "top_k": 64,
+  "frequency_penalty": 0.45,
+  "repeat_last_n": 400,
+  "dry_multiplier": 0.8,
+  "dry_base": 1.75,
+  "dry_allowed_length": 5,
+  "dry_penalty_last_n": 1024,
+  "logit_bias": [
+   [
+    5612,
+    -10
+   ],
+   [
+    10081,
+    -10
+   ],
+   [
+    100,
+    -100
+   ]
+  ]
+ }
+}

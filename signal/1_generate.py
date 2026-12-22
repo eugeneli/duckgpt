@@ -1,10 +1,10 @@
 """Step 1: answer each question three ways: obsessed with ducks, obsessed with something else, and normally.
 
-Usage: python 1_generate.py everyday|opinion     (writes everyday.jsonl or opinion.jsonl)
+Usage: DUCK=12b python 1_generate.py everyday|opinion     (writes 12b/everyday.jsonl or 12b/opinion.jsonl)
 """
 import json, sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from server import Server
+from server import HERE, Server
 
 OTHER = ("trains cheese volcanoes umbrellas bagpipes cacti submarines chandeliers "
          "mustaches trampolines lighthouses pickles robots carpets dinosaurs clocks").split()
@@ -44,7 +44,7 @@ def jobs(name):
 
 if __name__ == "__main__":
     name = sys.argv[1]
-    with open(f"{name}.jsonl", "w") as out, Server() as server, ThreadPoolExecutor(8) as pool:
+    with open(f"{HERE}/{name}.jsonl", "w") as out, Server(slots=16) as server, ThreadPoolExecutor(16) as pool:
         running = {pool.submit(server.chat, question, system, max_tokens=SETS[name]["length"], seed=n,
                                temperature=0.7, top_p=0.95, top_k=64): (kind, n, question)
                    for kind, n, question, system in jobs(name)}

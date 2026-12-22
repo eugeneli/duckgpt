@@ -7,13 +7,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ap = argparse.ArgumentParser()
 ap.add_argument("--port", type=int, default=8787)
 ap.add_argument("--llama-port", type=int, default=8972)
+ap.add_argument("--settings", required=True, help="ducks/26b/settings.json or ducks/12b/settings.json")
 ap.add_argument("--ducks", type=int, default=5, help="replies generated at once")
 ap.add_argument("--ctx", type=int, default=8192, help="context per chat")
 ap.add_argument("--lan", action="store_true", help="let other devices on this network connect")
 ap.add_argument("--public", metavar="ADDRESS", help="also accept visitors at this public IP or domain (implies --lan)")
 A = ap.parse_args()
 A.lan = A.lan or bool(A.public)
-CFG = json.load(open(os.path.join(HERE, "..", "golden_duck.json")))
+CFG = json.load(open(A.settings))
 MAX_NEW = CFG["max_tokens"]
 slots, lock, waiting = threading.BoundedSemaphore(A.ducks), threading.Lock(), 0
 

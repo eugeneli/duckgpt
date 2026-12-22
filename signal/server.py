@@ -2,7 +2,11 @@
 import json, os, subprocess, time, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MODEL = os.path.join(ROOT, "models/Gemma4-26B-A4B-Uncensored-HauhauCS-Balanced-Q4_K_M.gguf")
+SIZE = os.environ.get("DUCK", "26b")  # which model: 26b or 12b. Its files go in the folder of that name
+HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), SIZE)
+DUCK = os.path.join(ROOT, "ducks", SIZE)
+SETTINGS = json.load(open(os.path.join(DUCK, "settings.json")))
+MODEL = os.path.join(ROOT, "models", SETTINGS["model"]["file"])
 BIN = os.path.join(ROOT, "llama.cpp/build/bin")
 PORT = 8971
 
